@@ -231,7 +231,7 @@ def parse_case(text: str) -> dict:
     if not out["hc"] or re.fullmatch(r"[\s\-–—.]*|(?i:n/?a|tidak ada|none|nihil)", out["hc"]):
         m = re.search(r"(?i)\bHCP\s*\d+[^\s,;#()]*", text or "")  # termasuk '#HCP1Lembagapemerintah' yg ditulis di Issue
         if m:
-            out["hc"] = m.group(0)
+            out["hc"] = re.sub(r"(?i)^hcp\s*", "HCP", m.group(0))  # "hcp 3" -> "HCP3"
     filled = sum(1 for k in CORE_KEYS if out[k])
     out["parse_status"] = "NO_TEMPLATE" if filled == 0 else ("OK" if filled == len(CORE_KEYS) else "PARTIAL")
     return out
