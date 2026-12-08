@@ -403,7 +403,11 @@ class Bot:
 
     def _handle_kasus(self, inc: Incoming) -> bool:
         """'tolong data <agen> periode .. untuk RC ..' -> balas daftar kasus dari file backup. True bila ditangani."""
-        from kasus import parse_request
+        try:
+            from kasus import parse_request
+        except ImportError:
+            log.warning("modul kasus.py tidak ada: fitur permintaan data kasus dilewati, mention diproses sebagai kasus assist")
+            return False
         req = parse_request(inc.text, self.clock().date())
         if req is None:
             return False
