@@ -188,6 +188,16 @@ class T(unittest.TestCase):
         b.on_event(ev("e2", "900", group="G2"), "mention")
         self.assertEqual(len(a.sent), 2)
 
+    def test_mention_always_assist_no_kasus_warning(self):
+        """Bot satu arah: mention apa pun (termasuk kalimat 'minta data') = kasus assist, tanpa WARNING kasus.py."""
+        import sys
+        b, c, s, a = mk()
+        with self.assertNoLogs("ccs", level="WARNING"):
+            b.on_event(ev("e1", "900", text="tolong data agen periode 1-7 Des untuk RC X @CCS Assistant"), "mention")
+        self.assertEqual(len(a.sent), 1); self.assertIn("id=1", a.sent[0][2])
+        self.assertEqual(s.rows[0][1], "ASSIGNED")
+        self.assertNotIn("kasus", sys.modules)
+
 TPL = ("Hi Team @CCS Assistant, Mohon bantuan arahan lebih lanjut untuk kendala\n\n"
        "L3 Reason Code : Pickup Delay\nSession ID : S123\nCase ID : C456\nRelated Case : C111\nHC : HCP3\n"
        "Issue/Summary : paket belum diambil\nAction Taken :\n\nData Complaint\nUsername Shopee : budi\n"

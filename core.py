@@ -304,10 +304,9 @@ class Bot:
     api: objek dengan send_card(group_id, thread_id, text_md) -> bool.
     """
 
-    def __init__(self, sheet, api, clock=None, own_ids=(), tl_cache_seconds=30, kasus_async=True):
+    def __init__(self, sheet, api, clock=None, own_ids=(), tl_cache_seconds=30):
         self.sheet = sheet
         self.api = api
-        self.kasus_async = kasus_async  # baca sheet backup di thread terpisah agar alur utama tidak tertahan
         self.clock = clock or (lambda: datetime.now(WIB))
         self.own_ids = {str(i) for i in own_ids if i}
         self.threads: dict[tuple, ThreadState] = {}
@@ -393,45 +392,11 @@ class Bot:
         if not inc.group_id or not inc.sender_id:
             return
         key = (inc.thread_key, inc.group_id)
-        if inc.kind == "mention" and self._handle_kasus(inc):
-            return  # permintaan data kasus: dijawab, bukan kasus assist baru
         if inc.sender_id in self._tl_ids():
             self._handle_tl(inc, key)
         elif inc.kind == "mention":
             self._handle_human(inc, key)
         # pesan thread dari non-TL tanpa mention: diabaikan
-
-    def _handle_kasus(self, inc: Incoming) -> bool:
-        """'tolong data <agen> periode .. untuk RC ..' -> balas daftar kasus dari file backup. True bila ditangani."""
-        try:
-            from kasus import parse_request
-        except ImportError:
-            log.warning("modul kasus.py tidak ada: fitur permintaan data kasus dilewati, mention diproses sebagai kasus assist")
-            return False
-        req = parse_request(inc.text, self.clock().date())
-        if req is None:
-            return False
-        if self.kasus_async:
-            threading.Thread(target=self._jawab_kasus, args=(inc, req), daemon=True, name="kasus").start()
-        else:
-            self._jawab_kasus(inc, req)
-        return True
-
-    def _jawab_kasus(self, inc: Incoming, req):
-        from kasus import tab_names, select, format_reply
-        try:
-            rows = []
-            for tab in tab_names(req.start, req.end):
-                rows += self.sheet.read_backup(tab)
-            emails, picked = select(rows, req)
-            text = format_reply(req, emails, picked)
-        except Exception:
-            log.exception("ambil data kasus gagal")
-            text = "Maaf, data kasus belum bisa diambil saat ini. Coba lagi sebentar lagi."
-        try:
-            self.api.send_card(inc.group_id, inc.thread_key, text)
-        except Exception:
-            log.exception("kirim jawaban data kasus gagal")
 
     def _handle_human(self, inc: Incoming, key):
         with self.lock:
