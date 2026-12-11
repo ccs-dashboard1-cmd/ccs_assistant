@@ -135,14 +135,27 @@ class Sheet:
         """Daftar HC resmi ('LIST HARD COMPLAINT'): kolom F baris 2 ke bawah."""
         return [str(r[0]).strip() for r in self._rc_ws().get("F2:F500") if r and str(r[0]).strip()]
 
+    _last_limit = 0.0
+
     def read_limit_minutes(self) -> float:
+        """Batas menit (B15). Koma desimal ("1,5") diterima. Gagal baca -> nilai valid terakhir;
+        belum pernah berhasil -> 0 (core memakai default 5 menit dan memberi peringatan)."""
         try:
-            return float(self.pilih.get("B15")[0][0])
+            v = float(str(self.pilih.get("B15")[0][0]).strip().replace(",", "."))
         except Exception:
-            return 5.0
+            return self._last_limit
+        if v > 0:
+            self._last_limit = v
+        return v
+
+    LOAD_ROWS = 3000  # hanya baris TERAKHIR yang dimuat: log terus bertambah ke bawah
 
     def load_log(self):
-        return self.log_ws.get("A2:H5000")
+        n = len(self.log_ws.col_values(1))  # jumlah baris terisi (kolom A)
+        start = max(2, n - self.LOAD_ROWS + 1)
+        if n < start:
+            return []
+        return self.log_ws.get(f"A{start}:H{n}")
 
 
 def env(name: str) -> str:

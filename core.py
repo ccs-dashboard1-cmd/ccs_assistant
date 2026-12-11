@@ -18,6 +18,8 @@ CARD_TEXT = "Mohon dibantu cek ya"
 NO_TL_TEXT = "Belum ada TL yang tersedia untuk di-tag saat ini. Mohon ditunggu."
 MAX_MENTIONS_PER_THREAD = 10  # batas total kartu per thread (putaran ulang berhenti di sini)
 EXPIRE_MINUTES = 40
+DEFAULT_LIMIT_MINUTES = 5.0  # dipakai bila PILIH TL!B15 kosong / <= 0 / tidak terbaca
+TL_MENTION_FALLBACK = True  # balasan TL yang me-mention bot, bila kunci thread tak cocok: cocokkan lewat thread aktif miliknya
 
 
 def fmt_wib(dt: datetime) -> str:
@@ -249,6 +251,7 @@ class Incoming:
     kind: str  # "mention" atau "thread"
     text: str = ""  # teks pesan (untuk CASE_LOG)
     sender_email: str = ""  # email pengirim (untuk CASE_LOG)
+    quoted_id: str = ""  # message_id yang dikutip/dibalas (bila ada)
 
     @property
     def thread_key(self) -> str:
@@ -275,6 +278,7 @@ def normalize(ev, kind: str, now: datetime) -> Incoming:
         kind=kind,
         text=str(get(m, "text", "plain_text")),
         sender_email=str(get(m, "sender", "email")).strip(),
+        quoted_id=str(get(m, "quoted_message_id")),
     )
 
 
@@ -319,6 +323,7 @@ class Bot:
         self._hc = HcMatcher([])
         self._l3_next = None  # kapan daftar Reason Code dimuat ulang
         self._l3_ttl = 600
+        self._warned_limit = False
 
     # ---------- state ----------
     def load_state(self):
@@ -392,16 +397,18 @@ class Bot:
         if not inc.group_id or not inc.sender_id:
             return
         key = (inc.thread_key, inc.group_id)
-        if inc.sender_id in self._tl_ids():
+        if inc.sender_id in self._tl_ids() or self._is_assigned_tl(inc, key):
             self._handle_tl(inc, key)
         elif inc.kind == "mention":
             self._handle_human(inc, key)
-        # pesan thread dari non-TL tanpa mention: diabaikan
+        else:
+            log.debug("pesan thread dari non-TL tanpa mention: diabaikan (sender=%s)", inc.sender_id)
 
     def _handle_human(self, inc: Incoming, key):
         with self.lock:
             st = self.threads.get(key)
             if st and st.assigned:
+                log.info("mention diabaikan: thread %s sudah ditugaskan (sender=%s)", inc.thread_key, inc.sender_id)
                 return  # sudah ditugaskan (anti duplikat)
             first = key not in self.logged_cases
             if first:
@@ -491,15 +498,75 @@ class Bot:
         except Exception:
             log.exception("catat CASE_LOG gagal (diabaikan)")
 
-    def _handle_tl(self, inc: Incoming, key):
+    def _pending_for(self, inc: Incoming, now: datetime) -> list:
+        """Thread di grup ini yang belum di-ACK dan TL yang terakhir di-tag adalah pengirim pesan.
+        Harus dipanggil dalam lock."""
+        return [s for s in self.threads.values()
+                if s.group_id == inc.group_id and s.assigned and not s.acked
+                and s.assigned[-1][1] == inc.sender_id
+                and (now - s.last_assigned).total_seconds() / 60 < EXPIRE_MINUTES]
+
+    def _is_assigned_tl(self, inc: Incoming, key) -> bool:
+        """Pengirim sedang di-tag di thread ini (atau punya thread tertunda di grup ini) walau ID-nya
+        tidak ada di 'LIST TL & JOBDESK'. Balasannya tetap harus dihitung sebagai ACK."""
         with self.lock:
             st = self.threads.get(key)
-            if not st or not st.assigned or st.acked:
+            if st and inc.sender_id in st.tl_ids:
+                return True
+            return bool(self._pending_for(inc, self.clock()))
+
+    def _resolve_tl_thread(self, inc: Incoming, key):
+        """Cari thread yang dibalas TL. -> (ThreadState | None, cara). Dipanggil dalam lock.
+        Pesan yang me-mention bot dikirim SeaTalk lewat event 'mention'; kunci thread-nya (thread_id)
+        bisa tidak sama dengan kartu. Urutan: kunci persis -> quoted_message_id -> satu-satunya thread
+        tertunda milik TL itu di grup (hanya untuk event mention; bila ada >1 thread: tidak ditebak)."""
+        st = self.threads.get(key)
+        if st and st.assigned:
+            return st, "kunci"
+        if inc.quoted_id:
+            s2 = self.threads.get((inc.quoted_id, inc.group_id))
+            if s2 and s2.assigned:
+                return s2, "quoted"
+        if TL_MENTION_FALLBACK and inc.kind == "mention":
+            pend = self._pending_for(inc, self.clock())
+            if len(pend) == 1:
+                return pend[0], "unik"
+            if len(pend) > 1:
+                log.warning("balasan TL %s ambigu: %d thread tertunda di grup, tidak di-ACK otomatis", inc.sender_id, len(pend))
+        return None, ""
+
+    def _handle_tl(self, inc: Incoming, key):
+        with self.lock:
+            st, via = self._resolve_tl_thread(inc, key)
+            if not st:
+                lvl = logging.INFO if inc.kind == "mention" else logging.DEBUG
+                log.log(lvl, "balasan TL %s tidak cocok thread mana pun (thread_id=%r quoted=%r msg=%s kind=%s)",
+                        inc.sender_id, inc.thread_id, inc.quoted_id, inc.message_id, inc.kind)
+                return
+            if st.acked:
                 return
             st.acked = True
             assigned_at = st.first_assigned
+            thread_id, group_id = st.thread_id, st.group_id
+        if via != "kunci":
+            log.warning("ACK lewat pencocokan '%s': TL %s, thread kartu=%s, thread_id event=%r, msg=%s",
+                        via, inc.sender_id, thread_id, inc.thread_id, inc.message_id)
         t = fmt_wib(inc.sent_at)
-        self.sheet.append_row([fmt_wib(assigned_at), "ACK_LOGGED", t, inc.sender_id, t, "1", inc.thread_key, inc.group_id])
+        self.sheet.append_row([fmt_wib(assigned_at), "ACK_LOGGED", t, inc.sender_id, t, "1", thread_id, group_id])
+
+    def check_config(self) -> list:
+        """Peringatan saat start: kandidat di PILIH TL yang tidak ada di LIST TL & JOBDESK."""
+        try:
+            cands = {str(x) for x in self.sheet.read_candidates()}
+            tls = {str(x) for x in self.sheet.read_tl_ids()}
+        except Exception:
+            log.exception("cek konfigurasi gagal (diabaikan)")
+            return []
+        missing = sorted(cands - tls)
+        if missing:
+            log.warning("ID di PILIH TL tidak ada di LIST TL & JOBDESK!D2:D13: %s "
+                        "(balasan mereka tetap dihitung bila sedang di-tag, tapi sebaiknya ditambahkan)", missing)
+        return missing
 
     # ---------- eskalasi ----------
     def escalate_tick(self):
@@ -511,6 +578,15 @@ class Bot:
         if not pending:
             return  # tidak ada yang perlu dicek: hemat kuota Sheets
         limit = self.sheet.read_limit_minutes()
+        try:
+            limit = float(limit)
+        except (TypeError, ValueError):
+            limit = 0.0
+        if limit <= 0:
+            if not self._warned_limit:
+                log.warning("PILIH TL!B15 kosong / <= 0 / tidak terbaca: pakai %s menit", DEFAULT_LIMIT_MINUTES)
+                self._warned_limit = True
+            limit = DEFAULT_LIMIT_MINUTES
         with self.lock:
             due = []
             for st in self.threads.values():

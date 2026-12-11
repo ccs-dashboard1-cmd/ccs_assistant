@@ -439,5 +439,68 @@ class HcTests(unittest.TestCase):
         self.assertEqual(len(r), 16); self.assertEqual(r[13:15], ["", ""]); self.assertEqual(r[15], "#HCP3Capslock")
 
 
+
+class TAck(unittest.TestCase):
+    """Kasus nyata 11 Des: TL membalas di thread SAMBIL me-mention bot -> event 'mention' yang kunci
+    thread-nya tidak sama dengan kartu. Dulu tidak di-ACK sehingga bot terus mengeskalasi."""
+    def test_tl_reply_with_bot_mention_acks_even_if_thread_key_differs(self):
+        b, c, s, a = mk()
+        b.on_event(ev("e1", "900"), "mention")                       # kartu ke TL 1
+        c.adv(20)
+        b.on_event(ev("e2", "1", msg="r1", thread="", sent=c.t), "mention")  # thread_id kosong di event mention
+        self.assertEqual([r[1] for r in s.rows], ["ASSIGNED", "ACK_LOGGED"])
+        self.assertEqual(s.rows[1][6:], ["m1", "G"])                 # baris memakai thread KARTU, bukan pesan balasan
+        c.adv(300); b.escalate_tick(); self.assertEqual(len(a.sent), 1)
+
+    def test_mention_ack_ambiguous_not_guessed(self):
+        b, c, s, a = mk()
+        b.on_event(ev("e1", "900", msg="m1"), "mention")
+        b.on_event(ev("e2", "901", msg="m7"), "mention")             # dua thread, keduanya ke TL 1
+        b.on_event(ev("e3", "1", msg="r1", thread=""), "mention")
+        self.assertEqual([r[1] for r in s.rows], ["ASSIGNED", "ASSIGNED"])
+
+    def test_mention_ack_other_group_not_matched(self):
+        b, c, s, a = mk()
+        b.on_event(ev("e1", "900", group="G1"), "mention")
+        b.on_event(ev("e2", "1", msg="r1", group="G2"), "mention")
+        self.assertEqual([r[1] for r in s.rows], ["ASSIGNED"])
+
+    def test_non_mention_thread_event_with_wrong_key_not_guessed(self):
+        b, c, s, a = mk()
+        b.on_event(ev("e1", "900"), "mention")
+        b.on_event(ev("e2", "1", msg="r1", thread="zzz"), "thread")
+        self.assertEqual([r[1] for r in s.rows], ["ASSIGNED"])
+
+    def test_quoted_message_matches_thread(self):
+        b, c, s, a = mk()
+        b.on_event(ev("e1", "900"), "mention")
+        e = ev("e2", "1", msg="r1", thread="zzz"); e["event"]["message"]["quoted_message_id"] = "m1"
+        b.on_event(e, "mention")
+        self.assertEqual([r[1] for r in s.rows], ["ASSIGNED", "ACK_LOGGED"])
+
+    def test_tagged_tl_missing_from_tl_list_still_acks(self):
+        b, c, s, a = mk(tls=("2", "3"))                              # TL 1 ada di PILIH TL tapi tidak di LIST TL
+        b.on_event(ev("e1", "900"), "mention")
+        self.assertIn("id=1", a.sent[0][2])
+        b.on_event(ev("e2", "1", msg="r1", thread="m1"), "thread")
+        self.assertEqual([r[1] for r in s.rows], ["ASSIGNED", "ACK_LOGGED"])
+
+    def test_check_config_warns_for_unlisted_candidate(self):
+        b, c, s, a = mk(cands=("1", "9"), tls=("1", "2"))
+        with self.assertLogs("ccs", level="WARNING"):
+            self.assertEqual(b.check_config(), ["9"])
+        b2, *_ = mk()
+        self.assertEqual(b2.check_config(), [])
+
+    def test_invalid_limit_falls_back_to_default(self):
+        for bad in (0, -3, None, "abc"):
+            b, c, s, a = mk(limit=bad)
+            b.on_event(ev("e1", "900"), "mention")
+            c.adv(60); b.escalate_tick()
+            self.assertEqual(len(a.sent), 1, bad)                    # belum 5 menit: tidak ada eskalasi beruntun
+            c.adv(5 * 60); b.escalate_tick()
+            self.assertEqual(len(a.sent), 2, bad)
+
+
 if __name__ == "__main__":
     unittest.main()

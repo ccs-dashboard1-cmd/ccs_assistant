@@ -18,7 +18,7 @@ TL membalas di thread -> baris ACK_LOGGED; tanpa respons dalam `PILIH TL!B15` me
    dan langganan event *New Mentioned Message From Group Chat* + *New Message Received from Thread*.
 7. Matikan/bedakan dulu bot Smart (skill/jadwal) agar tidak ada kartu ganda di grup yang sama.
 
-Tes logika: `python -m unittest -v test_core` (28 tes, tanpa jaringan).
+Tes logika: `python -m unittest -v test_core` (tanpa jaringan).
 
 ## Catatan
 - Komunikasi dengan SeaTalk/Google belum bisa saya uji dari sini (butuh kredensial Anda); logika inti sudah diuji dengan data tiruan.

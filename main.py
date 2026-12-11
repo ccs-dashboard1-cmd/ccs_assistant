@@ -81,6 +81,7 @@ def main():
     api = SeaTalkApi(app_id, app_secret)
     bot = Bot(sheet, api, own_ids=[os.environ.get("BOT_SEATALK_ID", "")])
     bot.load_state()
+    bot.check_config()
 
     def ticker():
         while True:
